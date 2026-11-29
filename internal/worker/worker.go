@@ -674,15 +674,22 @@ func (m *Manager) refreshPlex(ctx context.Context) {
 	m.logger.Info("triggered plex library refresh", "section", cfg.PlexSectionID)
 
 	if cfg.PlexSectionID != "" && len(plex.ParseLabels(cfg.PlexLabels)) > 0 {
-		// Give Plex a few seconds to index newly downloaded files, then apply labels.
-		go func(c db.Settings) {
-			select {
-			case <-m.stopCh:
-				return
-			case <-time.After(8 * time.Second):
+		// Give Plex time to scan and index newly downloaded files, then apply labels
+		// with a follow-up pass for slower library scans.
+		go func() {
+			for _, delay := range []time.Duration{10 * time.Second, 30 * time.Second} {
+				select {
+				case <-m.stopCh:
+					return
+				case <-time.After(delay):
+				}
+				latestCfg, err := m.store.GetSettings(context.Background(), m.defaults)
+				if err != nil {
+					latestCfg = cfg
+				}
+				m.applyPlexLabels(context.Background(), latestCfg)
 			}
-			m.applyPlexLabels(context.Background(), c)
-		}(cfg)
+		}()
 	}
 }
 

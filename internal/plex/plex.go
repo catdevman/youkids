@@ -25,7 +25,7 @@ type Client struct {
 // NewClient creates a Plex API client.
 func NewClient() *Client {
 	return &Client{
-		HTTP: &http.Client{Timeout: 10 * time.Second},
+		HTTP: &http.Client{Timeout: 30 * time.Second},
 	}
 }
 
@@ -110,8 +110,17 @@ func ParseLabels(raw string) []string {
 	return out
 }
 
+type metadataItem struct {
+	RatingKey string `json:"ratingKey"`
+	Type      string `json:"type"`
+	Label     []struct {
+		Tag string `json:"tag"`
+	} `json:"Label"`
+}
+
 // ApplyLabelsToSection ensures every item in the given Plex library section has all specified labels
 // applied and locked (e.g. "Kids" for Plex Home managed profile label restrictions).
+// Label matching is case-sensitive to match Plex's case-sensitive sharing restrictions.
 // Returns the number of items updated.
 func (c *Client) ApplyLabelsToSection(ctx context.Context, plexURL, token, sectionID string, labels []string) (int, error) {
 	plexURL = strings.TrimRight(strings.TrimSpace(plexURL), "/")
@@ -121,49 +130,30 @@ func (c *Client) ApplyLabelsToSection(ctx context.Context, plexURL, token, secti
 		return 0, nil
 	}
 
-	listURL := fmt.Sprintf("%s/library/sections/%s/all", plexURL, sectionID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("X-Plex-Token", token)
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := c.HTTP.Do(req)
+	items, err := c.fetchMetadataList(ctx, fmt.Sprintf("%s/library/sections/%s/all", plexURL, sectionID), token)
 	if err != nil {
 		return 0, fmt.Errorf("plex list section items: %w", err)
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return 0, fmt.Errorf("plex list section items returned HTTP %d", resp.StatusCode)
+	if len(items) == 0 {
+		return 0, nil
 	}
 
-	var payload struct {
-		MediaContainer struct {
-			Metadata []struct {
-				RatingKey string `json:"ratingKey"`
-				Type      string `json:"type"`
-				Label     []struct {
-					Tag string `json:"tag"`
-				} `json:"Label"`
-			} `json:"Metadata"`
-		} `json:"MediaContainer"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return 0, fmt.Errorf("decode plex section items: %w", err)
-	}
+	// Plex's /library/sections/{id}/all summary endpoint often omits Label tags.
+	// Fetch full item metadata in batches via /library/metadata/{keys} so we see
+	// existing labels accurately and preserve them when writing indexed label[i].tag.tag params.
+	labelsByKey := c.fetchExistingLabels(ctx, plexURL, token, items)
 
 	updated := 0
-	for _, item := range payload.MediaContainer.Metadata {
-		existing := make(map[string]bool, len(item.Label))
-		for _, l := range item.Label {
-			existing[strings.ToLower(strings.TrimSpace(l.Tag))] = true
+	for _, item := range items {
+		existingList := labelsByKey[item.RatingKey]
+		existing := make(map[string]bool, len(existingList))
+		for _, tag := range existingList {
+			existing[tag] = true
 		}
 
 		var missing []string
 		for _, want := range labels {
-			if !existing[strings.ToLower(want)] {
+			if !existing[want] {
 				missing = append(missing, want)
 			}
 		}
@@ -171,12 +161,16 @@ func (c *Client) ApplyLabelsToSection(ctx context.Context, plexURL, token, secti
 			continue
 		}
 
+		allLabels := make([]string, 0, len(existingList)+len(missing))
+		allLabels = append(allLabels, existingList...)
+		allLabels = append(allLabels, missing...)
+
 		q := url.Values{}
 		q.Set("type", plexTypeID(item.Type))
 		q.Set("id", item.RatingKey)
 		q.Set("label.locked", "1")
-		for _, lbl := range missing {
-			q.Add("label[].tag.tag", lbl)
+		for i, lbl := range allLabels {
+			q.Set(fmt.Sprintf("label[%d].tag.tag", i), lbl)
 		}
 
 		putURL := fmt.Sprintf("%s/library/sections/%s/all?%s", plexURL, sectionID, q.Encode())
@@ -198,6 +192,85 @@ func (c *Client) ApplyLabelsToSection(ctx context.Context, plexURL, token, secti
 		updated++
 	}
 	return updated, nil
+}
+
+func (c *Client) fetchMetadataList(ctx context.Context, endpoint, token string) ([]metadataItem, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-Plex-Token", token)
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("returned HTTP %d", resp.StatusCode)
+	}
+
+	var payload struct {
+		MediaContainer struct {
+			Metadata []metadataItem `json:"Metadata"`
+		} `json:"MediaContainer"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return nil, fmt.Errorf("decode metadata: %w", err)
+	}
+	return payload.MediaContainer.Metadata, nil
+}
+
+func (c *Client) fetchExistingLabels(ctx context.Context, plexURL, token string, items []metadataItem) map[string][]string {
+	out := make(map[string][]string, len(items))
+	for _, it := range items {
+		out[it.RatingKey] = extractLabels(it)
+	}
+
+	const batchSize = 50
+	for start := 0; start < len(items); start += batchSize {
+		end := start + batchSize
+		if end > len(items) {
+			end = len(items)
+		}
+		keys := make([]string, 0, end-start)
+		for _, it := range items[start:end] {
+			if it.RatingKey != "" {
+				keys = append(keys, it.RatingKey)
+			}
+		}
+		if len(keys) == 0 {
+			continue
+		}
+		detailURL := fmt.Sprintf("%s/library/metadata/%s", plexURL, strings.Join(keys, ","))
+		detailed, err := c.fetchMetadataList(ctx, detailURL, token)
+		if err != nil {
+			// Fall back to labels from the section listing if batch metadata lookup fails.
+			continue
+		}
+		for _, d := range detailed {
+			out[d.RatingKey] = extractLabels(d)
+		}
+	}
+	return out
+}
+
+func extractLabels(item metadataItem) []string {
+	if len(item.Label) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(item.Label))
+	out := make([]string, 0, len(item.Label))
+	for _, l := range item.Label {
+		tag := strings.TrimSpace(l.Tag)
+		if tag != "" && !seen[tag] {
+			seen[tag] = true
+			out = append(out, tag)
+		}
+	}
+	return out
 }
 
 func plexTypeID(t string) string {
