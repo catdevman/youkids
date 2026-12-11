@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -208,10 +209,11 @@ func (m *Manager) SyncAll(ctx context.Context) (*SyncSummary, error) {
 
 	summary := &SyncSummary{}
 	var newlyPending []db.Video
+	blacklist := ParseBlacklistedWords(cfg.BlacklistedWords)
 
 	for i := range channels {
 		ch := &channels[i]
-		pending, approved, skipped, err := m.syncOneChannel(ctx, ch, cfg.CheckLimitPerChannel)
+		pending, approved, skipped, err := m.syncOneChannel(ctx, ch, cfg.CheckLimitPerChannel, blacklist)
 		summary.ChannelsChecked++
 		summary.NewApproved += approved
 		summary.Skipped += skipped
@@ -257,7 +259,7 @@ func (m *Manager) SyncChannel(ctx context.Context, channelID int64) (*SyncSummar
 		return nil, err
 	}
 
-	pending, approved, skipped, err := m.syncOneChannel(ctx, ch, cfg.CheckLimitPerChannel)
+	pending, approved, skipped, err := m.syncOneChannel(ctx, ch, cfg.CheckLimitPerChannel, ParseBlacklistedWords(cfg.BlacklistedWords))
 	if err != nil {
 		return nil, err
 	}
@@ -279,7 +281,7 @@ func (m *Manager) SyncChannel(ctx context.Context, channelID int64) (*SyncSummar
 	}, nil
 }
 
-func (m *Manager) syncOneChannel(ctx context.Context, ch *db.Channel, limit int) (newlyPending []db.Video, newApproved int, skipped int, err error) {
+func (m *Manager) syncOneChannel(ctx context.Context, ch *db.Channel, limit int, blacklist []string) (newlyPending []db.Video, newApproved int, skipped int, err error) {
 	items, err := m.yt.ListChannelVideos(ctx, ch.URL, limit)
 	if err != nil {
 		return nil, 0, 0, err
@@ -292,6 +294,10 @@ func (m *Manager) syncOneChannel(ctx context.Context, ch *db.Channel, limit int)
 			continue
 		}
 		if ch.SkipLivestreams && item.IsLivestream {
+			skipped++
+			continue
+		}
+		if MatchesBlacklist(item.Title, blacklist) {
 			skipped++
 			continue
 		}
@@ -391,7 +397,11 @@ func (m *Manager) processDownloadQueue() {
 			}
 
 			m.logger.Info("downloading video", "youtube_id", v.YouTubeID, "title", v.Title, "channel", v.ChannelName)
-			res, err := m.yt.DownloadVideo(ctx, v.YouTubeID, v.ChannelName, v.Title, m.mediaDir, cfg.MaxResolution)
+			dlOpts := ytdlp.DownloadOptions{
+				MaxResolution:      cfg.MaxResolution,
+				SponsorBlockRemove: cfg.SponsorBlockCategories(),
+			}
+			res, err := m.yt.DownloadVideo(ctx, v.YouTubeID, v.ChannelName, v.Title, m.mediaDir, dlOpts)
 			if err != nil {
 				m.logger.Error("download failed", "youtube_id", v.YouTubeID, "err", err)
 				_ = m.store.UpdateVideoStatus(ctx, v.ID, db.StatusFailed, err.Error())
@@ -562,6 +572,9 @@ func (m *Manager) pruneByStorageSoftLimit(ctx context.Context, softLimitBytes in
 		if used <= softLimitBytes {
 			break
 		}
+		if v.Pinned {
+			continue
+		}
 		freed := fileSize(v.FilePath) + fileSize(v.ThumbPath)
 		RemoveVideoFiles(v.FilePath, v.ThumbPath)
 		if err := m.store.MarkVideoPruned(ctx, v.ID); err != nil {
@@ -621,11 +634,16 @@ func (m *Manager) pruneGroup(ctx context.Context, channelID *int64, retDays, ret
 		cutoff = now.Add(-time.Duration(retDays) * 24 * time.Hour)
 	}
 
-	for idx, v := range videos {
+	unpinnedIdx := 0
+	for _, v := range videos {
+		if v.Pinned {
+			continue
+		}
 		shouldPrune := false
-		if retMax > 0 && idx >= retMax {
+		if retMax > 0 && unpinnedIdx >= retMax {
 			shouldPrune = true
 		}
+		unpinnedIdx++
 		if retDays > 0 {
 			refTime := v.CreatedAt
 			if v.DownloadedAt != nil {
@@ -647,6 +665,37 @@ func (m *Manager) pruneGroup(ctx context.Context, channelID *int64, retDays, ret
 		pruned++
 	}
 	return pruned, nil
+}
+
+// ParseBlacklistedWords splits a comma- or newline-separated string into lowercase, trimmed keywords.
+func ParseBlacklistedWords(raw string) []string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == '\n' || r == '\r'
+	})
+	var out []string
+	seen := make(map[string]bool, len(parts))
+	for _, p := range parts {
+		w := strings.ToLower(strings.TrimSpace(p))
+		if w != "" && !seen[w] {
+			seen[w] = true
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// MatchesBlacklist reports whether title contains any of the lowercased blacklisted keywords.
+func MatchesBlacklist(title string, words []string) bool {
+	if len(words) == 0 || title == "" {
+		return false
+	}
+	lower := strings.ToLower(title)
+	for _, w := range words {
+		if strings.Contains(lower, w) {
+			return true
+		}
+	}
+	return false
 }
 
 // RemoveVideoFiles deletes the downloaded video and its thumbnail from disk if present.

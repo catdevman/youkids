@@ -91,6 +91,7 @@ func (s *Store) migrate() error {
 		is_short INTEGER NOT NULL DEFAULT 0,
 		is_livestream INTEGER NOT NULL DEFAULT 0,
 		status TEXT NOT NULL DEFAULT 'pending_review',
+		pinned INTEGER NOT NULL DEFAULT 0,
 		file_path TEXT NOT NULL DEFAULT '',
 		thumb_path TEXT NOT NULL DEFAULT '',
 		error_message TEXT NOT NULL DEFAULT '',
@@ -106,7 +107,36 @@ func (s *Store) migrate() error {
 		value TEXT NOT NULL
 	);
 	`
-	_, err := s.db.Exec(schema)
+	if _, err := s.db.Exec(schema); err != nil {
+		return err
+	}
+	return s.ensureColumn("videos", "pinned", "INTEGER NOT NULL DEFAULT 0")
+}
+
+func (s *Store) ensureColumn(table, column, definition string) error {
+	rows, err := s.db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull int
+		var dfltValue sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+			return err
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = s.db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, definition))
 	return err
 }
 
@@ -326,12 +356,12 @@ func (s *Store) InsertVideoIfNew(ctx context.Context, v *Video) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `
 		INSERT INTO videos (
 			youtube_id, channel_id, channel_name, title, description, thumbnail_url,
-			duration_seconds, published_at, is_short, is_livestream, status,
+			duration_seconds, published_at, is_short, is_livestream, status, pinned,
 			file_path, thumb_path, error_message, downloaded_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		v.YouTubeID, v.ChannelID, v.ChannelName, v.Title, v.Description, v.ThumbnailURL,
 		v.DurationSeconds, v.PublishedAt, boolToInt(v.IsShort), boolToInt(v.IsLivestream),
-		string(v.Status), v.FilePath, v.ThumbPath, v.ErrorMessage, v.DownloadedAt,
+		string(v.Status), boolToInt(v.Pinned), v.FilePath, v.ThumbPath, v.ErrorMessage, v.DownloadedAt,
 	)
 	if err != nil {
 		return false, err
@@ -348,7 +378,7 @@ func (s *Store) InsertVideoIfNew(ctx context.Context, v *Video) (bool, error) {
 func (s *Store) GetVideo(ctx context.Context, id int64) (*Video, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, youtube_id, channel_id, channel_name, title, description, thumbnail_url,
-		       duration_seconds, published_at, is_short, is_livestream, status,
+		       duration_seconds, published_at, is_short, is_livestream, status, pinned,
 		       file_path, thumb_path, error_message, downloaded_at, created_at
 		FROM videos WHERE id = ?`, id)
 	v, err := scanVideo(row)
@@ -361,7 +391,7 @@ func (s *Store) GetVideo(ctx context.Context, id int64) (*Video, error) {
 func (s *Store) GetVideoByYouTubeID(ctx context.Context, ytID string) (*Video, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, youtube_id, channel_id, channel_name, title, description, thumbnail_url,
-		       duration_seconds, published_at, is_short, is_livestream, status,
+		       duration_seconds, published_at, is_short, is_livestream, status, pinned,
 		       file_path, thumb_path, error_message, downloaded_at, created_at
 		FROM videos WHERE youtube_id = ?`, ytID)
 	v, err := scanVideo(row)
@@ -374,7 +404,7 @@ func (s *Store) GetVideoByYouTubeID(ctx context.Context, ytID string) (*Video, e
 func (s *Store) ListVideos(ctx context.Context, status VideoStatus, channelID *int64, limit int) ([]Video, error) {
 	query := `
 		SELECT id, youtube_id, channel_id, channel_name, title, description, thumbnail_url,
-		       duration_seconds, published_at, is_short, is_livestream, status,
+		       duration_seconds, published_at, is_short, is_livestream, status, pinned,
 		       file_path, thumb_path, error_message, downloaded_at, created_at
 		FROM videos WHERE 1=1`
 	var args []any
@@ -409,6 +439,36 @@ func (s *Store) ListVideos(ctx context.Context, status VideoStatus, channelID *i
 	return out, rows.Err()
 }
 
+// ListPinnedVideos returns all pinned videos ordered newest first.
+func (s *Store) ListPinnedVideos(ctx context.Context, limit int) ([]Video, error) {
+	query := `
+		SELECT id, youtube_id, channel_id, channel_name, title, description, thumbnail_url,
+		       duration_seconds, published_at, is_short, is_livestream, status, pinned,
+		       file_path, thumb_path, error_message, downloaded_at, created_at
+		FROM videos WHERE pinned = 1
+		ORDER BY COALESCE(published_at, created_at) DESC, id DESC`
+	var args []any
+	if limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Video
+	for rows.Next() {
+		v, err := scanVideo(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *v)
+	}
+	return out, rows.Err()
+}
+
 // ListDownloadedForChannel returns downloaded videos for a channel (or standalone if channelID is nil),
 // ordered newest first so retention pruning can easily keep the first N and prune the rest.
 func (s *Store) ListDownloadedForChannel(ctx context.Context, channelID *int64) ([]Video, error) {
@@ -417,14 +477,14 @@ func (s *Store) ListDownloadedForChannel(ctx context.Context, channelID *int64) 
 	if channelID == nil {
 		query = `
 			SELECT id, youtube_id, channel_id, channel_name, title, description, thumbnail_url,
-			       duration_seconds, published_at, is_short, is_livestream, status,
+			       duration_seconds, published_at, is_short, is_livestream, status, pinned,
 			       file_path, thumb_path, error_message, downloaded_at, created_at
 			FROM videos WHERE status = 'downloaded' AND channel_id IS NULL
 			ORDER BY COALESCE(downloaded_at, created_at) DESC, id DESC`
 	} else {
 		query = `
 			SELECT id, youtube_id, channel_id, channel_name, title, description, thumbnail_url,
-			       duration_seconds, published_at, is_short, is_livestream, status,
+			       duration_seconds, published_at, is_short, is_livestream, status, pinned,
 			       file_path, thumb_path, error_message, downloaded_at, created_at
 			FROM videos WHERE status = 'downloaded' AND channel_id = ?
 			ORDER BY COALESCE(downloaded_at, created_at) DESC, id DESC`
@@ -452,7 +512,7 @@ func (s *Store) ListDownloadedForChannel(ctx context.Context, channelID *int64) 
 func (s *Store) ListAllDownloadedOldestFirst(ctx context.Context) ([]Video, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, youtube_id, channel_id, channel_name, title, description, thumbnail_url,
-		       duration_seconds, published_at, is_short, is_livestream, status,
+		       duration_seconds, published_at, is_short, is_livestream, status, pinned,
 		       file_path, thumb_path, error_message, downloaded_at, created_at
 		FROM videos WHERE status = 'downloaded'
 		ORDER BY COALESCE(downloaded_at, created_at) ASC, id ASC`)
@@ -476,6 +536,21 @@ func (s *Store) UpdateVideoStatus(ctx context.Context, id int64, status VideoSta
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE videos SET status = ?, error_message = ? WHERE id = ?`,
 		string(status), errMsg, id,
+	)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) SetVideoPinned(ctx context.Context, id int64, pinned bool) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE videos SET pinned = ? WHERE id = ?`,
+		boolToInt(pinned), id,
 	)
 	if err != nil {
 		return err
@@ -609,11 +684,11 @@ func scanVideo(sc scanner) (*Video, error) {
 	var v Video
 	var chID sql.NullInt64
 	var pubAt, dlAt sql.NullTime
-	var isShort, isLive int
+	var isShort, isLive, pinned int
 	var status string
 	if err := sc.Scan(
 		&v.ID, &v.YouTubeID, &chID, &v.ChannelName, &v.Title, &v.Description,
-		&v.ThumbnailURL, &v.DurationSeconds, &pubAt, &isShort, &isLive, &status,
+		&v.ThumbnailURL, &v.DurationSeconds, &pubAt, &isShort, &isLive, &status, &pinned,
 		&v.FilePath, &v.ThumbPath, &v.ErrorMessage, &dlAt, &v.CreatedAt,
 	); err != nil {
 		return nil, err
@@ -633,6 +708,7 @@ func scanVideo(sc scanner) (*Video, error) {
 	v.IsShort = isShort != 0
 	v.IsLivestream = isLive != 0
 	v.Status = VideoStatus(status)
+	v.Pinned = pinned != 0
 	return &v, nil
 }
 

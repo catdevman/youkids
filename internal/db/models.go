@@ -49,6 +49,7 @@ type Video struct {
 	IsShort         bool        `json:"is_short"`
 	IsLivestream    bool        `json:"is_livestream"`
 	Status          VideoStatus `json:"status"`
+	Pinned          bool        `json:"pinned"`
 	FilePath        string      `json:"file_path"`
 	ThumbPath       string      `json:"thumb_path"`
 	ErrorMessage    string      `json:"error_message"`
@@ -61,13 +62,23 @@ type Settings struct {
 	SyncCron                string `json:"sync_cron"`
 	CheckLimitPerChannel    int    `json:"check_limit_per_channel"`
 	MaxResolution           int    `json:"max_resolution"`
-	DefaultSkipShorts       bool   `json:"default_skip_shorts"`
-	DefaultSkipLivestreams  bool   `json:"default_skip_livestreams"`
+	DefaultSkipShorts       bool    `json:"default_skip_shorts"`
+	DefaultSkipLivestreams  bool    `json:"default_skip_livestreams"`
+	BlacklistedWords        string  `json:"blacklisted_words"`
 	GlobalRetentionDays     int     `json:"global_retention_days"`
 	GlobalRetentionMaxVideo int     `json:"global_retention_max_videos"`
 	StorageSoftLimitGB      float64 `json:"storage_soft_limit_gb"`
 	StorageHardLimitGB      float64 `json:"storage_hard_limit_gb"`
 	BaseURL                 string  `json:"base_url"`
+
+	// SponsorBlock segment removal (yt-dlp --sponsorblock-remove)
+	SponsorBlockRemoveSponsor     bool `json:"sponsorblock_remove_sponsor"`
+	SponsorBlockRemoveSelfPromo   bool `json:"sponsorblock_remove_selfpromo"`
+	SponsorBlockRemoveInteraction bool `json:"sponsorblock_remove_interaction"`
+	SponsorBlockRemoveIntro       bool `json:"sponsorblock_remove_intro"`
+	SponsorBlockRemoveOutro       bool `json:"sponsorblock_remove_outro"`
+	SponsorBlockRemovePreview     bool `json:"sponsorblock_remove_preview"`
+	SponsorBlockRemoveFiller      bool `json:"sponsorblock_remove_filler"`
 
 	// Plex integration
 	PlexURL       string `json:"plex_url"`
@@ -93,4 +104,31 @@ type DashboardStats struct {
 	Downloaded    int `json:"downloaded"`
 	Failed        int `json:"failed"`
 	Channels      int `json:"channels"`
+}
+
+// SponsorBlockCategories returns the enabled yt-dlp SponsorBlock category names in deterministic order.
+func (s Settings) SponsorBlockCategories() []string {
+	var cats []string
+	if s.SponsorBlockRemoveSponsor {
+		cats = append(cats, "sponsor")
+	}
+	if s.SponsorBlockRemoveSelfPromo {
+		cats = append(cats, "selfpromo")
+	}
+	if s.SponsorBlockRemoveInteraction {
+		cats = append(cats, "interaction")
+	}
+	if s.SponsorBlockRemoveIntro {
+		cats = append(cats, "intro")
+	}
+	if s.SponsorBlockRemoveOutro {
+		cats = append(cats, "outro")
+	}
+	if s.SponsorBlockRemovePreview {
+		cats = append(cats, "preview")
+	}
+	if s.SponsorBlockRemoveFiller {
+		cats = append(cats, "filler")
+	}
+	return cats
 }

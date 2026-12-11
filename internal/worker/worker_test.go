@@ -18,7 +18,8 @@ import (
 )
 
 type mockYT struct {
-	videosByURL map[string][]ytdlp.VideoInfo
+	videosByURL  map[string][]ytdlp.VideoInfo
+	lastDownload ytdlp.DownloadOptions
 }
 
 func (m *mockYT) ResolveChannel(ctx context.Context, input string) (*ytdlp.ChannelInfo, error) {
@@ -33,7 +34,8 @@ func (m *mockYT) ResolveVideo(ctx context.Context, input string) (*ytdlp.VideoIn
 	return &ytdlp.VideoInfo{YouTubeID: input, Title: "Standalone Video", ChannelName: "Standalone", DurationSeconds: 300}, nil
 }
 
-func (m *mockYT) DownloadVideo(ctx context.Context, youtubeID, channelName, title, mediaDir string, maxRes int) (*ytdlp.DownloadResult, error) {
+func (m *mockYT) DownloadVideo(ctx context.Context, youtubeID, channelName, title, mediaDir string, opts ytdlp.DownloadOptions) (*ytdlp.DownloadResult, error) {
+	m.lastDownload = opts
 	dir := filepath.Join(mediaDir, ytdlp.SanitizeFilename(channelName))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
@@ -276,5 +278,149 @@ func TestStorageSoftAndHardLimits(t *testing.T) {
 	afterResumed, _ := store.GetVideoByYouTubeID(ctx, "queued_1")
 	if afterResumed.Status != db.StatusDownloaded {
 		t.Fatalf("expected queued_1 to download after raising hard limit, got %s", afterResumed.Status)
+	}
+}
+
+func TestBlacklistAutoSkipAndSponsorBlockOptions(t *testing.T) {
+	ctx := context.Background()
+	mediaDir := t.TempDir()
+
+	store, err := db.Open(filepath.Join(t.TempDir(), "blacklist.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	defaults := db.DefaultSettings("0 0 * * *", "", "", "", "")
+	defaults.BlacklistedWords = "unboxing, Prank\n24 HOUR"
+	defaults.SponsorBlockRemoveSponsor = true
+	defaults.SponsorBlockRemoveInteraction = true
+	if err := store.SaveSettings(ctx, defaults); err != nil {
+		t.Fatal(err)
+	}
+
+	ch := &db.Channel{
+		YouTubeID:       "UC_bl",
+		Name:            "Kids Science",
+		URL:             "https://www.youtube.com/@kidsscience",
+		AutoApprove:     true,
+		Enabled:         true,
+		SkipShorts:      true,
+		SkipLivestreams: true,
+	}
+	if err := store.CreateChannel(ctx, ch); err != nil {
+		t.Fatal(err)
+	}
+
+	yt := &mockYT{
+		videosByURL: map[string][]ytdlp.VideoInfo{
+			ch.URL: {
+				{YouTubeID: "v_ok", Title: "How Volcanoes Work", DurationSeconds: 400},
+				{YouTubeID: "v_bad1", Title: "GIANT Toy UNBOXING Surprise!", DurationSeconds: 500},
+				{YouTubeID: "v_bad2", Title: "Funny Prank Compilation", DurationSeconds: 600},
+				{YouTubeID: "v_bad3", Title: "24 hour Challenge in a Box", DurationSeconds: 700},
+			},
+		},
+	}
+
+	mgr := NewManager(store, defaults, mediaDir, yt, nil, nil, nil)
+	summary, err := mgr.SyncAll(ctx)
+	if err != nil {
+		t.Fatalf("SyncAll: %v", err)
+	}
+	if summary.NewApproved != 1 || summary.Skipped != 3 {
+		t.Fatalf("expected 1 approved and 3 skipped by blacklist, got %+v", summary)
+	}
+
+	// Process download queue and verify SponsorBlock categories were forwarded.
+	mgr.processDownloadQueue()
+	if len(yt.lastDownload.SponsorBlockRemove) != 2 ||
+		yt.lastDownload.SponsorBlockRemove[0] != "sponsor" ||
+		yt.lastDownload.SponsorBlockRemove[1] != "interaction" {
+		t.Fatalf("unexpected SponsorBlockRemove opts: %+v", yt.lastDownload.SponsorBlockRemove)
+	}
+}
+
+func TestPinnedVideosProtectedFromPruning(t *testing.T) {
+	ctx := context.Background()
+	mediaDir := t.TempDir()
+
+	store, err := db.Open(filepath.Join(t.TempDir(), "pinned.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer store.Close()
+
+	maxOne := 1
+	retDays := 7
+	ch := &db.Channel{
+		YouTubeID:          "UC_pin",
+		Name:               "Fav Channel",
+		URL:                "https://www.youtube.com/@fav",
+		Enabled:            true,
+		RetentionDays:      &retDays,
+		RetentionMaxVideos: &maxOne,
+	}
+	if err := store.CreateChannel(ctx, ch); err != nil {
+		t.Fatal(err)
+	}
+
+	chDir := filepath.Join(mediaDir, "Fav Channel")
+	if err := os.MkdirAll(chDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	payload := make([]byte, 1000)
+	mkVid := func(ytID string, ageDays int, pinned bool) {
+		fp := filepath.Join(chDir, ytID+".mp4")
+		if err := os.WriteFile(fp, payload, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dlAt := time.Now().UTC().Add(-time.Duration(ageDays) * 24 * time.Hour)
+		chID := ch.ID
+		v := &db.Video{
+			YouTubeID:    ytID,
+			ChannelID:    &chID,
+			ChannelName:  ch.Name,
+			Title:        ytID,
+			Status:       db.StatusDownloaded,
+			Pinned:       pinned,
+			FilePath:     fp,
+			DownloadedAt: &dlAt,
+		}
+		if _, err := store.InsertVideoIfNew(ctx, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Old pinned video (30 days old) + old unpinned video (10 days old) + recent unpinned video (1 day old).
+	mkVid("pinned_old", 30, true)
+	mkVid("unpinned_old", 10, false)
+	mkVid("unpinned_new", 1, false)
+
+	// Also set soft storage limit to 1500 bytes (would normally prune down to 1 file = 1000 bytes).
+	defaults := db.DefaultSettings("0 0 * * *", "", "", "", "")
+	defaults.StorageSoftLimitGB = 1500.0 / (1024 * 1024 * 1024)
+	if err := store.SaveSettings(ctx, defaults); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(store, defaults, mediaDir, &mockYT{}, nil, nil, nil)
+	pruned, err := mgr.PruneAll(ctx)
+	if err != nil {
+		t.Fatalf("PruneAll: %v", err)
+	}
+	// unpinned_old is pruned by retention, and unpinned_new is pruned by soft storage limit (2000 > 1500),
+	// while pinned_old must survive both!
+	if pruned != 2 {
+		t.Fatalf("expected 2 pruned unpinned videos, got %d", pruned)
+	}
+
+	p, _ := store.GetVideoByYouTubeID(ctx, "pinned_old")
+	if p.Status != db.StatusDownloaded || !p.Pinned {
+		t.Fatalf("expected pinned_old to remain downloaded & pinned, got status=%s pinned=%v", p.Status, p.Pinned)
+	}
+	if _, err := os.Stat(p.FilePath); err != nil {
+		t.Fatalf("expected pinned_old file to still exist on disk: %v", err)
 	}
 }

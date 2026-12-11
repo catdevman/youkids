@@ -92,6 +92,7 @@
       <div class="filter-bar">
         <button class="filter-btn active" data-status="">All</button>
         <button class="filter-btn" data-status="downloaded">Downloaded</button>
+        <button class="filter-btn" data-status="pinned">Pinned</button>
         <button class="filter-btn" data-status="downloading">Downloading</button>
         <button class="filter-btn" data-status="approved">Queued</button>
         <button class="filter-btn" data-status="failed">Failed</button>
@@ -167,6 +168,49 @@
             <span>YouKids Base URL (for notification links)</span>
             <input name="base_url" type="url" placeholder="http://192.168.1.50:8090" />
           </label>
+        </div>
+
+        <div class="card">
+          <h3>Curation &amp; SponsorBlock</h3>
+          <label class="field">
+            <span>Auto-Skip Blacklisted Words</span>
+            <textarea name="blacklisted_words" rows="3" placeholder="unboxing, prank, compilation, reaction"></textarea>
+            <small class="muted">Comma- or newline-separated words/phrases (case-insensitive). Matching channel videos are skipped automatically during sync.</small>
+          </label>
+          <div class="field">
+            <span>SponsorBlock Segment Removal</span>
+            <small class="muted" style="margin-bottom: 0.35rem;">Automatically remove selected segments via <code>yt-dlp --sponsorblock-remove</code> when downloading.</small>
+            <div class="checkbox-list">
+              <label class="checkbox-label">
+                <input name="sponsorblock_remove_sponsor" type="checkbox" />
+                Sponsors (paid promotions)
+              </label>
+              <label class="checkbox-label">
+                <input name="sponsorblock_remove_selfpromo" type="checkbox" />
+                Self-promotion / Merch plugs
+              </label>
+              <label class="checkbox-label">
+                <input name="sponsorblock_remove_interaction" type="checkbox" />
+                Interaction reminders (like &amp; subscribe)
+              </label>
+              <label class="checkbox-label">
+                <input name="sponsorblock_remove_intro" type="checkbox" />
+                Intros / Intermissions
+              </label>
+              <label class="checkbox-label">
+                <input name="sponsorblock_remove_outro" type="checkbox" />
+                Outros / Endcards
+              </label>
+              <label class="checkbox-label">
+                <input name="sponsorblock_remove_preview" type="checkbox" />
+                Previews / Recaps
+              </label>
+              <label class="checkbox-label">
+                <input name="sponsorblock_remove_filler" type="checkbox" />
+                Filler / Tangents
+              </label>
+            </div>
+          </div>
         </div>
 
         <div class="card">

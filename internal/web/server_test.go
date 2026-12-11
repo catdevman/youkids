@@ -27,7 +27,7 @@ func (f *fakeYT) ListChannelVideos(ctx context.Context, channelURL string, limit
 func (f *fakeYT) ResolveVideo(ctx context.Context, input string) (*ytdlp.VideoInfo, error) {
 	return &ytdlp.VideoInfo{YouTubeID: "single99", Title: "Single Video", ChannelName: "Standalone", DurationSeconds: 200}, nil
 }
-func (f *fakeYT) DownloadVideo(ctx context.Context, youtubeID, channelName, title, mediaDir string, maxRes int) (*ytdlp.DownloadResult, error) {
+func (f *fakeYT) DownloadVideo(ctx context.Context, youtubeID, channelName, title, mediaDir string, opts ytdlp.DownloadOptions) (*ytdlp.DownloadResult, error) {
 	return &ytdlp.DownloadResult{FilePath: filepath.Join(mediaDir, youtubeID+".mp4")}, nil
 }
 
@@ -101,5 +101,52 @@ func TestAPIFlowAndAuth(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 when soft > hard limit, got %d", rec.Code)
+	}
+
+	// 7. Pin and unpin a video, and filter by pinned=true
+	vidID := vids[0].ID
+	req = httptest.NewRequest(http.MethodPost, "/api/videos/1/pin", nil)
+	req.SetBasicAuth("parent", "parentpass")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("pin video expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/videos?pinned=true", nil)
+	req.SetBasicAuth("parent", "parentpass")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list pinned expected 200, got %d", rec.Code)
+	}
+	var pinnedVids []db.Video
+	if err := json.Unmarshal(rec.Body.Bytes(), &pinnedVids); err != nil || len(pinnedVids) != 1 || pinnedVids[0].ID != vidID || !pinnedVids[0].Pinned {
+		t.Fatalf("expected 1 pinned video (id=%d), got %+v (err=%v)", vidID, pinnedVids, err)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/videos/1/unpin", nil)
+	req.SetBasicAuth("parent", "parentpass")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unpin video expected 200, got %d", rec.Code)
+	}
+
+	// 8. Save and retrieve SponsorBlock booleans & blacklisted_words
+	curationSettings := bytes.NewBufferString(`{"sync_cron":"0 0 * * *","blacklisted_words":"unboxing, prank","sponsorblock_remove_sponsor":true,"sponsorblock_remove_selfpromo":true}`)
+	req = httptest.NewRequest(http.MethodPut, "/api/settings", curationSettings)
+	req.SetBasicAuth("parent", "parentpass")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save curation settings expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var saved db.Settings
+	if err := json.Unmarshal(rec.Body.Bytes(), &saved); err != nil {
+		t.Fatalf("decode saved settings: %v", err)
+	}
+	if saved.BlacklistedWords != "unboxing, prank" || !saved.SponsorBlockRemoveSponsor || !saved.SponsorBlockRemoveSelfPromo || saved.SponsorBlockRemoveOutro {
+		t.Fatalf("unexpected saved curation settings: %+v", saved)
 	}
 }

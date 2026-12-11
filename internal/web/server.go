@@ -113,6 +113,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/videos/approve-all", s.handleApproveAll)
 	s.mux.HandleFunc("POST /api/videos/{id}/approve", s.handleApproveVideo)
 	s.mux.HandleFunc("POST /api/videos/{id}/reject", s.handleRejectVideo)
+	s.mux.HandleFunc("POST /api/videos/{id}/pin", s.handlePinVideo)
+	s.mux.HandleFunc("POST /api/videos/{id}/unpin", s.handleUnpinVideo)
 	s.mux.HandleFunc("DELETE /api/videos/{id}", s.handleDeleteVideo)
 
 	// Settings & integrations
@@ -364,7 +366,13 @@ func (s *Server) handleListVideos(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	videos, err := s.store.ListVideos(r.Context(), status, channelID, limit)
+	var videos []db.Video
+	var err error
+	if r.URL.Query().Get("pinned") == "true" {
+		videos, err = s.store.ListPinnedVideos(r.Context(), limit)
+	} else {
+		videos, err = s.store.ListVideos(r.Context(), status, channelID, limit)
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -479,6 +487,30 @@ func (s *Server) handleRejectVideo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "rejected"})
+}
+
+func (s *Server) handlePinVideo(w http.ResponseWriter, r *http.Request) {
+	s.setVideoPinned(w, r, true)
+}
+
+func (s *Server) handleUnpinVideo(w http.ResponseWriter, r *http.Request) {
+	s.setVideoPinned(w, r, false)
+}
+
+func (s *Server) setVideoPinned(w http.ResponseWriter, r *http.Request, pinned bool) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid video id")
+		return
+	}
+	if err := s.store.SetVideoPinned(r.Context(), id, pinned); errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "video not found")
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"pinned": pinned})
 }
 
 func (s *Server) handleDeleteVideo(w http.ResponseWriter, r *http.Request) {

@@ -36,6 +36,12 @@ type VideoInfo struct {
 	IsLivestream    bool
 }
 
+// DownloadOptions configures per-download yt-dlp behavior.
+type DownloadOptions struct {
+	MaxResolution      int
+	SponsorBlockRemove []string
+}
+
 // DownloadResult holds the local paths produced by downloading a video.
 type DownloadResult struct {
 	FilePath  string
@@ -47,7 +53,7 @@ type Client interface {
 	ResolveChannel(ctx context.Context, input string) (*ChannelInfo, error)
 	ListChannelVideos(ctx context.Context, channelURL string, limit int) ([]VideoInfo, error)
 	ResolveVideo(ctx context.Context, input string) (*VideoInfo, error)
-	DownloadVideo(ctx context.Context, youtubeID, channelName, title, mediaDir string, maxRes int) (*DownloadResult, error)
+	DownloadVideo(ctx context.Context, youtubeID, channelName, title, mediaDir string, opts DownloadOptions) (*DownloadResult, error)
 }
 
 // Runner implements Client by invoking the yt-dlp binary.
@@ -236,10 +242,7 @@ func (r *Runner) ResolveVideo(ctx context.Context, input string) (*VideoInfo, er
 // DownloadVideo downloads a video into Plex "Other Videos" layout:
 // <mediaDir>/<Sanitized Channel Name>/<Sanitized Title> [<youtube_id>].mp4
 // along with a matching .jpg thumbnail.
-func (r *Runner) DownloadVideo(ctx context.Context, youtubeID, channelName, title, mediaDir string, maxRes int) (*DownloadResult, error) {
-	if maxRes <= 0 {
-		maxRes = 1080
-	}
+func (r *Runner) DownloadVideo(ctx context.Context, youtubeID, channelName, title, mediaDir string, opts DownloadOptions) (*DownloadResult, error) {
 	if channelName == "" {
 		channelName = "Standalone"
 	}
@@ -252,21 +255,7 @@ func (r *Runner) DownloadVideo(ctx context.Context, youtubeID, channelName, titl
 	}
 
 	outputTemplate := filepath.Join(channelDir, baseName+".%(ext)s")
-	formatSelector := fmt.Sprintf(
-		"bestvideo[height<=%d][ext=mp4]+bestaudio[ext=m4a]/best[height<=%d][ext=mp4]/bestvideo[height<=%d]+bestaudio/best[height<=%d]/best",
-		maxRes, maxRes, maxRes, maxRes,
-	)
-
-	args := append(r.baseArgs(),
-		"--no-playlist",
-		"-f", formatSelector,
-		"--merge-output-format", "mp4",
-		"--write-thumbnail",
-		"--convert-thumbnails", "jpg",
-		"--embed-metadata",
-		"-o", outputTemplate,
-		NormalizeVideoURL(youtubeID),
-	)
+	args := r.buildDownloadArgs(youtubeID, outputTemplate, opts)
 
 	if _, err := r.exec(ctx, args...); err != nil {
 		return nil, fmt.Errorf("download video %s: %w", youtubeID, err)
@@ -297,6 +286,39 @@ func (r *Runner) DownloadVideo(ctx context.Context, youtubeID, channelName, titl
 		FilePath:  videoPath,
 		ThumbPath: thumbPath,
 	}, nil
+}
+
+func (r *Runner) buildDownloadArgs(youtubeID, outputTemplate string, opts DownloadOptions) []string {
+	maxRes := opts.MaxResolution
+	if maxRes <= 0 {
+		maxRes = 1080
+	}
+	formatSelector := fmt.Sprintf(
+		"bestvideo[height<=%d][ext=mp4]+bestaudio[ext=m4a]/best[height<=%d][ext=mp4]/bestvideo[height<=%d]+bestaudio/best[height<=%d]/best",
+		maxRes, maxRes, maxRes, maxRes,
+	)
+
+	args := append(r.baseArgs(),
+		"--no-playlist",
+		"-f", formatSelector,
+		"--merge-output-format", "mp4",
+		"--write-thumbnail",
+		"--convert-thumbnails", "jpg",
+		"--embed-metadata",
+	)
+
+	var sbCats []string
+	for _, c := range opts.SponsorBlockRemove {
+		if s := strings.TrimSpace(c); s != "" {
+			sbCats = append(sbCats, s)
+		}
+	}
+	if len(sbCats) > 0 {
+		args = append(args, "--sponsorblock-remove", strings.Join(sbCats, ","))
+	}
+
+	args = append(args, "-o", outputTemplate, NormalizeVideoURL(youtubeID))
+	return args
 }
 
 func (r *Runner) exec(ctx context.Context, args ...string) ([]byte, error) {

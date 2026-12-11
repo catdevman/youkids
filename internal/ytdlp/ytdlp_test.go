@@ -58,3 +58,31 @@ func TestParseVideoJSON(t *testing.T) {
 		t.Fatalf("expected normal video with published_at, got %+v (ok=%v)", v3, ok)
 	}
 }
+
+func TestBuildDownloadArgsSponsorBlock(t *testing.T) {
+	r := NewRunner("yt-dlp", "")
+
+	// Without SponsorBlock categories
+	argsNoSB := r.buildDownloadArgs("abc123", "/media/test.%(ext)s", DownloadOptions{MaxResolution: 720})
+	for _, a := range argsNoSB {
+		if a == "--sponsorblock-remove" {
+			t.Fatalf("did not expect --sponsorblock-remove when no categories are set: %v", argsNoSB)
+		}
+	}
+
+	// With SponsorBlock categories
+	argsSB := r.buildDownloadArgs("abc123", "/media/test.%(ext)s", DownloadOptions{
+		MaxResolution:      1080,
+		SponsorBlockRemove: []string{"sponsor", "selfpromo", "interaction"},
+	})
+	found := false
+	for i := 0; i < len(argsSB)-1; i++ {
+		if argsSB[i] == "--sponsorblock-remove" && argsSB[i+1] == "sponsor,selfpromo,interaction" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected --sponsorblock-remove sponsor,selfpromo,interaction in args: %v", argsSB)
+	}
+}

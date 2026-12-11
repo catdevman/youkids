@@ -173,6 +173,16 @@ window.deleteVideo = async (id) => {
   }
 };
 
+window.togglePinVideo = async (id, pinned) => {
+  try {
+    await api(`/api/videos/${id}/${pinned ? "pin" : "unpin"}`, { method: "POST" });
+    showToast(pinned ? "Video pinned — protected from cleanup." : "Video unpinned.", "success");
+    await refreshActiveTab();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+};
+
 document.getElementById("approveAllBtn").addEventListener("click", async () => {
   if (!confirm("Approve all pending videos for download?")) return;
   try {
@@ -295,7 +305,12 @@ document.querySelectorAll(".filter-btn").forEach((btn) => {
 });
 
 async function loadLibrary() {
-  const qs = state.libraryStatus ? `?status=${encodeURIComponent(state.libraryStatus)}&limit=200` : "?limit=200";
+  let qs = "?limit=200";
+  if (state.libraryStatus === "pinned") {
+    qs = "?pinned=true&limit=200";
+  } else if (state.libraryStatus) {
+    qs = `?status=${encodeURIComponent(state.libraryStatus)}&limit=200`;
+  }
   const videos = await api("/api/videos" + qs);
   const grid = document.getElementById("libraryGrid");
   const empty = document.getElementById("libraryEmpty");
@@ -307,6 +322,7 @@ async function loadLibrary() {
           <img src="${esc(v.thumbnail_url)}" alt="" loading="lazy" />
         </a>
         <span class="status-pill status-${esc(v.status)}">${esc(v.status.replace("_", " "))}</span>
+        ${v.pinned ? `<span class="pin-pill" title="Protected from automatic pruning">Pinned</span>` : ""}
         ${v.duration_seconds ? `<span class="duration-tag">${fmtDuration(v.duration_seconds)}</span>` : ""}
       </div>
       <div class="video-body">
@@ -317,6 +333,9 @@ async function loadLibrary() {
       <div class="video-actions">
         ${["failed", "rejected", "pruned", "pending_review"].includes(v.status)
           ? `<button class="btn btn-success btn-sm" onclick="approveVideo(${v.id})">${v.status === "failed" ? "Retry" : "Approve"}</button>`
+          : ""}
+        ${v.pinned || ["downloaded", "approved", "downloading"].includes(v.status)
+          ? `<button class="btn btn-pin btn-sm ${v.pinned ? "active" : ""}" onclick="togglePinVideo(${v.id}, ${!v.pinned})">${v.pinned ? "Unpin" : "Pin"}</button>`
           : ""}
         <button class="btn btn-danger btn-sm" onclick="deleteVideo(${v.id})">Delete</button>
       </div>
@@ -389,11 +408,19 @@ function readSettingsForm() {
     max_resolution: num("max_resolution") || 1080,
     default_skip_shorts: form.elements["default_skip_shorts"].checked,
     default_skip_livestreams: form.elements["default_skip_livestreams"].checked,
+    blacklisted_words: str("blacklisted_words"),
     global_retention_days: num("global_retention_days"),
     global_retention_max_videos: num("global_retention_max_videos"),
     storage_soft_limit_gb: flt("storage_soft_limit_gb"),
     storage_hard_limit_gb: flt("storage_hard_limit_gb"),
     base_url: str("base_url"),
+    sponsorblock_remove_sponsor: form.elements["sponsorblock_remove_sponsor"].checked,
+    sponsorblock_remove_selfpromo: form.elements["sponsorblock_remove_selfpromo"].checked,
+    sponsorblock_remove_interaction: form.elements["sponsorblock_remove_interaction"].checked,
+    sponsorblock_remove_intro: form.elements["sponsorblock_remove_intro"].checked,
+    sponsorblock_remove_outro: form.elements["sponsorblock_remove_outro"].checked,
+    sponsorblock_remove_preview: form.elements["sponsorblock_remove_preview"].checked,
+    sponsorblock_remove_filler: form.elements["sponsorblock_remove_filler"].checked,
     plex_url: str("plex_url"),
     plex_token: str("plex_token"),
     plex_section_id: str("plex_section_id"),

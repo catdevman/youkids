@@ -112,16 +112,24 @@ body {
 }
 .inline-form input[type="text"] { flex: 1 1 280px; }
 
-input[type="text"], input[type="url"], input[type="password"], input[type="number"], select {
+input[type="text"], input[type="url"], input[type="password"], input[type="number"], select, textarea {
   background: var(--bg);
   border: 1px solid var(--border);
   color: var(--text);
   border-radius: 8px;
   padding: 0.55rem 0.75rem;
   font-size: 0.92rem;
+  font-family: inherit;
   width: 100%;
 }
-input:focus, select:focus { outline: none; border-color: var(--primary); }
+textarea { resize: vertical; }
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--primary); }
+
+.checkbox-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
 
 .checkbox-label {
   display: inline-flex; align-items: center; gap: 0.45rem;
@@ -143,6 +151,9 @@ input:focus, select:focus { outline: none; border-color: var(--primary); }
 .btn-danger:hover:not(:disabled) { background: var(--danger-hover); }
 .btn-secondary { background: var(--surface-2); border: 1px solid var(--border); }
 .btn-secondary:hover:not(:disabled) { background: #334155; }
+.btn-pin { background: var(--surface-2); border: 1px solid var(--border); color: var(--text); }
+.btn-pin:hover:not(:disabled) { border-color: var(--warn); color: #fde68a; }
+.btn-pin.active { background: rgba(245, 158, 11, 0.2); border-color: var(--warn); color: #fde68a; }
 .btn-sm { padding: 0.35rem 0.65rem; font-size: 0.82rem; }
 
 .video-grid {
@@ -174,6 +185,12 @@ input:focus, select:focus { outline: none; border-color: var(--primary); }
   font-size: 0.72rem; font-weight: 700; text-transform: uppercase;
   padding: 0.18rem 0.5rem; border-radius: 999px;
   background: rgba(15, 23, 42, 0.85); color: #fff;
+}
+.pin-pill {
+  position: absolute; top: 8px; right: 8px;
+  font-size: 0.72rem; font-weight: 700; text-transform: uppercase;
+  padding: 0.18rem 0.5rem; border-radius: 999px;
+  background: rgba(245, 158, 11, 0.92); color: #451a03;
 }
 .status-downloaded { background: rgba(34, 197, 94, 0.9); color: #052e16; }
 .status-downloading, .status-approved { background: rgba(59, 130, 246, 0.9); }
